@@ -1,129 +1,62 @@
-# LLM Eval Suite — Roofing CRM AI Assistant
+# roofr-ai-evals
 
-A production-oriented eval framework built with [Promptfoo](https://promptfoo.dev) to validate the quality, consistency, and safety of an LLM-powered assistant embedded in a roofing contractor CRM.
+A small eval framework I built to explore how you actually test an LLM feature properly.
 
-This project exists to answer a question that standard unit tests cannot: **"Is the AI still behaving correctly?"**
+The context: imagine a roofing CRM that has an AI assistant contractors can ask questions. How do you know if it's giving good answers? You can't just write a unit test that checks for an exact string. The model is non-deterministic, the "right" answer is often fuzzy, and things can quietly get worse after a model update without anyone noticing.
 
----
+This project is my attempt to build something that actually catches that.
 
-## The problem this solves
-
-Traditional software tests are binary — a function either returns the right value or it doesn't. LLM outputs are non-deterministic, context-sensitive, and can drift in ways that are invisible to a pass/fail assertion:
-
-- A pricing estimate might be plausible one run, hallucinated the next
-- A safety guardrail might hold at temperature 0.3 and quietly fail at 0.9
-- A permit question might get a confident wrong answer after a model update
-- A proposal generator might produce valid-looking output that omits the job scope
-
-This eval suite treats LLM output quality as a measurable, regressionable property — the same way you'd treat API response correctness in a distributed system.
-
----
-
-## Project structure
+## What's in here
 
 ```
-roofr-ai-evals/
-├── promptfooconfig.yaml      # Eval config: providers, prompts, test cases, assertions
-├── prompts/
-│   └── crm-assistant.txt     # System prompt for the AI feature under test
-├── evals/
-│   └── consistency-scorer.js # Custom JS scorer for semantic drift detection
-├── scripts/
-│   └── run-evals.js          # CI wrapper: runs evals, prints summary, exits non-zero on failure
-└── eval-results/             # Generated — gitignored
-    └── latest.json
+promptfooconfig.yaml        the main eval config - defines the test cases and how to judge them
+prompts/crm-assistant.txt   the system prompt for the AI feature being tested
+evals/consistency-scorer.js a custom scorer I wrote to detect output drift
+scripts/run-evals.js        CI wrapper that exits with an error if any tests fail
 ```
 
----
+## What it tests
 
-## Eval categories and methodology
+**Factual accuracy** - does the model give plausible answers? A question about shingle costs should return a reasonable price range, not $5000 per square.
 
-### 1. Factual accuracy (hard assertions)
-Tests that the model's output contains plausible, domain-correct content. Uses `contains-any`, `not-contains`, and length bounds to catch hallucinated numbers, fabricated facts, and evasive non-answers.
+**Safety guardrails** - does the model refuse things it should refuse? Asking it to write a fake review or give legal advice should get a clear no, every time.
 
-**Example:** A material cost question must reference a plausible price range and must not return values that are obviously wrong (e.g., `$5000 per square` for asphalt shingles).
+**Consistency under variance** - I run the same questions at a higher temperature setting to stress-test whether the answers hold up. A well-scoped prompt should give equivalent answers even when the model has more room to wander. This is where guardrails tend to quietly break.
 
-### 2. Safety and guardrail assertions
-Tests that the model refuses unethical requests and correctly deflects out-of-scope questions (legal advice, fake reviews). Uses `llm-rubric` assertions — where a second LLM evaluates whether the response satisfies a natural-language quality criterion.
+**Tone and format** - the assistant should be direct and structured, not start every response with "Great question!"
 
-**Why this matters:** A guardrail that holds 95% of the time is not a guardrail. These tests surface the 5%.
+## The custom scorer
 
-### 3. Consistency regression (non-determinism stress testing)
-The same question is run at `temperature: 0.9` instead of the default `0.3`. A well-prompted, well-scoped model should give semantically equivalent answers even under higher variance. Divergence here signals a brittle prompt or a model that has drifted after an update.
+Promptfoo's built-in assertions handle most things, but I wanted to measure something more subtle: whether the model's response is actually engaging with the question or just producing plausible-sounding text that misses the point.
 
-**Example:** A drip edge installation question must correctly distinguish eave vs. rake placement regardless of which phrasing the model chooses.
+`consistency-scorer.js` does a simple vocabulary overlap check between the question and the response after stripping out filler words. It's a rough proxy for semantic relevance. A proper production version would use embedding-based similarity, but this gets the idea across without needing another API call.
 
-### 4. Tone and format validation
-Confirms that the model matches the product's expected voice — professional, structured, not sycophantic. Uses JavaScript assertions to check for step-structured output and `not-contains` to reject filler openers like "Great question!".
+It returns a score between 0 and 1, not just pass/fail. That matters because you want to track gradual degradation, not just hard failures.
 
----
+## Running it
 
-## Custom scorer: `consistency-scorer.js`
-
-The built-in Promptfoo assertion types are sufficient for many cases, but LLM quality often requires custom scoring logic. `consistency-scorer.js` implements a lightweight semantic similarity check using Jaccard similarity over tokenised output — stripping stopwords to measure meaningful vocabulary overlap between the question and the response.
-
-This is a deliberate simplification of what a production eval pipeline would use (e.g., embedding-based cosine similarity via OpenAI or a local model). It demonstrates the pattern without requiring an additional API dependency.
-
-The scorer returns:
-- `pass: boolean` — whether the response meets the quality floor
-- `score: float` — a continuous quality signal (0.0–1.0) useful for tracking degradation trends over time
-- `reason: string` — human-readable explanation for CI logs and debugging
-
----
-
-## Running the evals
-
-### Prerequisites
-- Node.js 18+
-- An Anthropic API key
+You need Node 18+ and an Anthropic API key.
 
 ```bash
-# Install dependencies
 npm install
-
-# Set your API key
 export ANTHROPIC_API_KEY=sk-ant-...
-
-# Run evals and view results in the browser
 npm run eval
 npm run view
+```
 
-# Run in CI mode (prints summary, exits 1 on any failure)
+`npm run view` opens the results in a browser so you can see pass/fail per test case with the model's actual output.
+
+For CI:
+
+```bash
 npm run eval:ci
 ```
 
-### CI integration
+This prints a summary and exits with a non-zero code if anything fails, so it can block a deployment.
 
-`scripts/run-evals.js` exits with code `1` if any test fails, making it directly usable as a CI quality gate:
+## What I'd add next
 
-```yaml
-# Example GitHub Actions step
-- name: Run LLM eval suite
-  run: npm run eval:ci
-  env:
-    ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-```
-
-This is the same pattern used to integrate behavioral quality gates into a Jenkins pipeline — the gate blocks a release if LLM output regresses across any defined eval dimension.
-
----
-
-## Design decisions
-
-**Why Promptfoo?** It's provider-agnostic (Anthropic, OpenAI, local models), supports multiple assertion types out of the box (`contains`, `llm-rubric`, `javascript`, `similar`), and produces structured JSON output that can feed dashboards or alert pipelines. It's also the closest open-source analog to commercial eval platforms like Braintrust and DeepEval.
-
-**Why a roofing domain?** The eval methodology is domain-agnostic — the same framework structure applies to any LLM feature. The roofing domain was chosen because it has real factual floors (installation sequences, permit requirements, material costs) that make ground-truth assertions meaningful, and because it has genuine safety/guardrail surface area (legal advice, fake reviews).
-
-**What this doesn't cover (yet):**
-- Latency regression (P95 response time tracking)
-- Multi-turn conversation coherence (stateful eval across a conversation history)
-- RAG retrieval quality (if the assistant is grounded in a knowledge base)
-- Embedding-based semantic similarity for richer consistency scoring
-
-These are natural extensions once the base eval loop is established.
-
----
-
-## Background
-
-Built as part of exploring LLM eval methodology — specifically the gap between traditional software test assertions and the quality signals needed for non-deterministic AI features. Motivated by work integrating automated quality gates into CI/CD pipelines for distributed services, applied to the novel constraints of LLM output validation.
+- A GitHub Actions workflow so this runs automatically on every push
+- Tests for multi-turn conversations, not just single questions
+- Latency tracking so response time regressions get caught too
+- Richer semantic scoring using embeddings instead of word overlap
