@@ -1,0 +1,17 @@
+{
+  "name": "roofr-ai-evals",
+  "version": "1.0.0",
+  "description": "LLM eval suite for a roofing CRM AI assistant — built with Promptfoo",
+  "scripts": {
+    "eval": "promptfoo eval",
+    "eval:ci": "node scripts/run-evals.js",
+    "view": "promptfoo view",
+    "eval:watch": "promptfoo eval --watch"
+  },
+  "devDependencies": {
+    "promptfoo": "^0.104.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
